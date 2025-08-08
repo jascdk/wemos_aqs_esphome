@@ -1,0 +1,243 @@
+substitutions:
+  device_name: 'air-quality-sensor'
+  friendly_name: 'AQS Sensor'
+  log_level: DEBUG
+  device_description: 'AQS Sensor i værksted'
+  #Time between measurement samples
+  measurement_interval: "250s" #250s = 2.5minutes   
+ 
+packages:
+  device_base: !include common/base.yaml
+
+esphome:
+  name: '${device_name}'
+  comment: '${device_description}'
+
+# Enable logging
+logger:
+  baud_rate: 0 
+
+esp8266:
+  board: d1_mini    
+
+uart:
+  rx_pin: D7
+  tx_pin: D6
+  baud_rate: 9600
+
+# Define onboard LED
+output:
+  - platform: gpio
+    pin: D4
+    id: OnboardLED 
+
+sensor:
+  - platform: pmsx003
+    type: PMSX003
+    pm_1_0:
+      name: "${friendly_name} <1_0µm Concentration"
+      id: pm_1_0
+    pm_2_5:
+      name: "${friendly_name} <2_5µm Concentration"
+      id: pm_2_5
+    pm_10_0:
+      name: "${friendly_name} <10_0µm Concentration"
+      id: pm_10_0
+      on_value:
+        then:
+          - script.execute: FlashSample      
+    update_interval: ${measurement_interval}
+    
+# binary_sensor:
+#   - platform: gpio
+#     pin:
+#       number: D3
+#       inverted: true
+#       mode:
+#         input: true
+#         pullup: true
+#     name: "${friendly_name} Input 1"
+#     id: input_1
+#     on_press:
+#       then:
+#         - display.page.show_next: oled_display
+#         - lambda: |-
+#             id(oled_display).turn_on();
+#     on_double_click:
+#       min_length: 50ms
+#       max_length: 350ms
+#       then:
+#         - lambda: |-
+#             id(oled_display).turn_off(); 
+binary_sensor:
+  
+  - platform: homeassistant
+    id: backlight_trigger
+    entity_id: binary_sensor.motion_workshop_presence
+    internal: true
+    on_press:
+      then:
+        - lambda: |-
+            id(oled_display).turn_on(); 
+    on_release:
+      then:
+        - lambda: |-
+            id(oled_display).turn_off();                
+
+i2c:
+  sda: D2
+  scl: D1
+
+number:
+  - platform: template
+    id: "ssd1306_contrast"
+    name: "${friendly_name} contrast"
+    min_value: 0
+    max_value: 100
+    step: 0
+    entity_category: ""
+    unit_of_measurement: "%"
+    device_class: power_factor
+    mode: slider
+    lambda: |-
+      float contrast = id(oled_display).get_contrast();
+      return int(contrast*100);
+    set_action: 
+      - lambda: |-
+          id(oled_display).set_contrast(x/100);    
+
+display:
+  - platform: ssd1306_i2c
+    model: "SSD1306 128x32"
+    reset_pin: D0
+    address: 0x3C
+    update_interval: 0.5s
+    id: oled_display
+    pages:
+      - id: page1
+        lambda: |-
+          if (isnan(id(pm_1_0).state)) {
+              it.printf(0, 10, id(font3), "PM 1.0: Wait...!");
+          } else {
+              it.printf(0, 10, id(font1), "PM 1.0  : %.1f", id(pm_1_0).state);
+          }
+
+      - id: page2
+        lambda: |-
+          if (isnan(id(pm_2_5).state)) {
+              it.printf(0, 10, id(font3), "PM 2.5: Wait...!");
+          } else {
+              it.printf(0, 10, id(font1), "PM 2.5  : %.1f", id(pm_2_5).state);
+          }
+
+      - id: page3
+        lambda: |-
+          if (isnan(id(pm_10_0).state)) {
+              it.printf(0, 10, id(font3), "PM 10.0: Wait...!");
+          } else {
+              it.printf(0, 10, id(font1), "PM 10.0 : %.1f", id(pm_10_0).state);
+          }
+
+      # it.printf(0, 17, id(font1), "PM 2.5  : %.1f", id(pm_2_5).state);
+      # it.printf(0, 23, id(font1), "PM 10.0 : %.1f", id(pm_10_0).state);
+      # - id: page2
+      #   lambda: |-
+      #     it.rectangle(0, 0, it.get_width(), it.get_height());
+      #     it.rectangle(0, 9, it.get_width(), it.get_height());   // header bar
+      #     it.line(64, 9, 64, 135);
+
+font:
+  - file: "gfonts://Roboto"
+    id: helvetica_48
+    size: 48
+  - file: "gfonts://Roboto"
+    id: helvetica_24
+    size: 24
+  - file: "gfonts://Roboto"
+    id: helvetica_12
+    size: 12   
+  - file: "gfonts://Roboto"
+    id: helvetica_10
+    size: 10
+
+  - file: "fonts/slkscr.ttf"
+    id: font1
+    size: 17
+
+  - file: "fonts/BebasNeue-Regular.ttf"
+    id: font2
+    size: 48
+
+  - file: "fonts/arial.ttf"
+    id: font3
+    size: 12   
+    
+
+  - file: "gfonts://Roboto"
+    id: helvetica_16
+    size: 16       
+    
+###################################################################################################################
+#CONTROL
+#    
+  
+interval:
+# For example cycle through pages on a timer
+  - interval: 5s
+    then:
+      - display.page.show_next: oled_display
+      - component.update: oled_display
+
+  - interval: 10s
+    then:
+      - if:
+          condition:
+            script.is_running: FlashSample
+          then:
+            #do nothing
+          else:
+            - script.execute: FlashAlive    
+
+###################################################################################################################
+#SCRIPTS
+#
+
+script:
+  - id: BootFlash
+    mode: single
+    then:
+      - repeat:
+          count: 4
+          then:
+            - output.turn_on: OnboardLED
+            - delay: 500ms
+            - output.turn_off: OnboardLED
+            - delay: 500ms
+
+  - id: FlashAlive
+    mode: single
+    then:
+      - output.turn_on: OnboardLED
+      - delay: 500ms
+      - output.turn_off: OnboardLED
+
+  - id: FlashSample
+    mode: single
+    then:
+      - repeat:
+          count: 7
+          then:
+            - script.execute: FlashDoubleQuick
+            - delay: 300ms          
+    
+  - id: FlashDoubleQuick
+    mode: single
+    then:
+      - output.turn_on: OnboardLED
+      - delay: 30ms
+      - output.turn_off: OnboardLED
+      - delay: 1ms
+      - output.turn_on: OnboardLED
+      - delay: 30ms
+      - output.turn_off: OnboardLED  
+
